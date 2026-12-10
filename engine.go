@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"os"
 	"strings"
+	"time"
 	"sync"
 	"unsafe"
 
@@ -59,7 +60,18 @@ type engineCall struct {
 
 	// The callee <accept> is deferred until the caller's <mute_v2> arrives.
 	acceptPending bool
+
+	// Chamada de saída: relays medidos pelo celular do destinatário (<relaylatency>),
+	// relay_name -> latência em ms. A mídia só sobe depois deles (ou de relayWait),
+	// para alocar no relay que o destinatário usa.
+	peerRelays map[string]uint32
+	waitArmed  bool
+	waitDone   bool
 }
+
+// relayWait: quanto a chamada de saída espera o relaylatency do destinatário antes de
+// escolher o relay sem ele.
+const relayWait = 3 * time.Second
 
 // newEngine creates the engine for a Client.
 func newEngine(c *Client) *engine {
@@ -434,11 +446,18 @@ func (e *engine) onRelay(callID string, data *waBinary.Node) {
 // relay election). It does NOT send the accept — that is deferred until <mute_v2>.
 func (e *engine) onRelayLatency(ev *events.CallRelayLatency) {
 	m := e.lookup(ev.CallID)
-	if m == nil || m.direction != CallDirectionIncoming {
+	if m == nil {
 		return
 	}
 	rl := findChild(ev.Data, "relaylatency")
 	if rl == nil {
+		return
+	}
+	if m.direction == CallDirectionOutgoing {
+		e.recordPeerRelays(ev.CallID, rl)
+		return
+	}
+	if m.direction != CallDirectionIncoming {
 		return
 	}
 	var probes []rlProbe
@@ -469,6 +488,39 @@ func (e *engine) onRelayLatency(ev *events.CallRelayLatency) {
 			return
 		}
 	}
+}
+
+// recordPeerRelays guarda as latências que o destinatário mediu e tenta subir a mídia.
+func (e *engine) recordPeerRelays(callID string, rl *waBinary.Node) {
+	e.mu.Lock()
+	m := e.calls[callID]
+	if m == nil {
+		e.mu.Unlock()
+		return
+	}
+	if m.peerRelays == nil {
+		m.peerRelays = map[string]uint32{}
+	}
+	for i := range rl.GetChildren() {
+		te := &rl.GetChildren()[i]
+		if te.Tag != "te" {
+			continue
+		}
+		ag := te.AttrGetter()
+		name := ag.String("relay_name")
+		lat := decodeLatency(ag.String("latency"))
+		if lat == 0 {
+			lat = decodeLatency(ag.String("xlatency"))
+		}
+		if name == "" || lat == 0 {
+			continue
+		}
+		if old, ok := m.peerRelays[name]; !ok || lat < old {
+			m.peerRelays[name] = lat
+		}
+	}
+	e.mu.Unlock()
+	e.maybeStartMedia(callID)
 }
 
 // rlProbe is one relay candidate from a relaylatency probe.
@@ -838,6 +890,7 @@ type relayEndpoint struct {
 }
 
 type relayData struct {
+	peerLatency   map[string]uint32 // chamada de saída: relay_name -> latência medida pelo destinatário
 	relayKeyASCII []byte   // raw <key> content — the STUN MESSAGE-INTEGRITY key
 	relayTokens   [][]byte // indexed <token id=…>
 	endpoints     []relayEndpoint
@@ -980,6 +1033,24 @@ func parseRelayData(node *waBinary.Node) *relayData {
 // getMediaRelayEndpoint prefers an outbound (non-FNA, auth_token_id≠0) endpoint, else
 // any non-FNA, else the first.
 func getMediaRelayEndpoint(rd *relayData) *relayEndpoint {
+	// Chamada de saída: o relay em comum com o destinatário de menor latência dele.
+	if len(rd.peerLatency) > 0 {
+		var best *relayEndpoint
+		var bestLat uint32
+		for i := range rd.endpoints {
+			e := &rd.endpoints[i]
+			if e.isFNA {
+				continue
+			}
+			lat, ok := rd.peerLatency[e.relayName]
+			if ok && (best == nil || lat < bestLat) {
+				best, bestLat = e, lat
+			}
+		}
+		if best != nil {
+			return best
+		}
+	}
 	// Experimento: MEOWCALLER_RELAY_PREFER=lis1c01,lga3c03 força o relay (por nome) antes da regra padrão.
 	if pref := strings.Split(os.Getenv("MEOWCALLER_RELAY_PREFER"), ","); pref[0] != "" {
 		for _, name := range pref {

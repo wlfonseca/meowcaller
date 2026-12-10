@@ -31,6 +31,29 @@ func (e *engine) maybeStartMedia(callID string) {
 		e.mu.Unlock()
 		return
 	}
+	if m.direction == CallDirectionOutgoing && len(m.peerRelays) == 0 && !m.waitDone {
+		// Espera o relaylatency do destinatário para alocar no relay dele.
+		if !m.waitArmed {
+			m.waitArmed = true
+			time.AfterFunc(relayWait, func() {
+				e.mu.Lock()
+				if mm := e.calls[callID]; mm != nil {
+					mm.waitDone = true
+				}
+				e.mu.Unlock()
+				e.maybeStartMedia(callID)
+			})
+		}
+		e.mu.Unlock()
+		return
+	}
+	if m.direction == CallDirectionOutgoing && len(m.peerRelays) > 0 {
+		pl := make(map[string]uint32, len(m.peerRelays))
+		for k, v := range m.peerRelays {
+			pl[k] = v
+		}
+		m.relay.peerLatency = pl
+	}
 	m.started = true
 	mctx, cancel := context.WithCancel(context.Background())
 	m.cancel = cancel
