@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"reflect"
 	"strconv"
+	"os"
 	"strings"
 	"sync"
 	"unsafe"
@@ -979,6 +980,16 @@ func parseRelayData(node *waBinary.Node) *relayData {
 // getMediaRelayEndpoint prefers an outbound (non-FNA, auth_token_id≠0) endpoint, else
 // any non-FNA, else the first.
 func getMediaRelayEndpoint(rd *relayData) *relayEndpoint {
+	// Experimento: MEOWCALLER_RELAY_PREFER=lis1c01,lga3c03 força o relay (por nome) antes da regra padrão.
+	if pref := strings.Split(os.Getenv("MEOWCALLER_RELAY_PREFER"), ","); pref[0] != "" {
+		for _, name := range pref {
+			for i := range rd.endpoints {
+				if e := &rd.endpoints[i]; !e.isFNA && strings.EqualFold(e.relayName, strings.TrimSpace(name)) {
+					return e
+				}
+			}
+		}
+	}
 	for i := range rd.endpoints {
 		if e := &rd.endpoints[i]; !e.isFNA && e.authTokenID != 0 {
 			return e
