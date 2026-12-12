@@ -7,12 +7,12 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
 	"reflect"
 	"strconv"
-	"os"
 	"strings"
-	"time"
 	"sync"
+	"time"
 	"unsafe"
 
 	"github.com/purpshell/meowcaller/signaling"
@@ -891,9 +891,31 @@ type relayEndpoint struct {
 
 type relayData struct {
 	peerLatency   map[string]uint32 // chamada de saída: relay_name -> latência medida pelo destinatário
-	relayKeyASCII []byte   // raw <key> content — the STUN MESSAGE-INTEGRITY key
-	relayTokens   [][]byte // indexed <token id=…>
+	relayKeyASCII []byte            // raw <key> content — the STUN MESSAGE-INTEGRITY key
+	relayTokens   [][]byte          // indexed <token id=…>
 	endpoints     []relayEndpoint
+	dump          string // diagnóstico: filhos do <relay> (tag, atributos, tamanho)
+}
+
+func dumpRelayNode(node *waBinary.Node) string {
+	var b strings.Builder
+	kids := node.GetChildren()
+	for i := range kids {
+		k := &kids[i]
+		b.WriteString(k.Tag)
+		b.WriteString("{")
+		for a, v := range k.Attrs {
+			fmt.Fprintf(&b, "%s=%v ", a, v)
+		}
+		fmt.Fprintf(&b, "len=%d", len(nodeBytes(k)))
+		if len(k.GetChildren()) > 0 {
+			b.WriteString(" [")
+			b.WriteString(dumpRelayNode(k))
+			b.WriteString("]")
+		}
+		b.WriteString("} ")
+	}
+	return b.String()
 }
 
 func nodeBytes(n *waBinary.Node) []byte {
@@ -998,7 +1020,10 @@ func parseIndexedTokens(node *waBinary.Node, tag string) [][]byte {
 
 // parseRelayData ports parse_relay_data: <key>, indexed <token>, and te2 endpoints.
 func parseRelayData(node *waBinary.Node) *relayData {
-	rd := &relayData{}
+	rd := &relayData{dump: dumpRelayNode(node)}
+	for a, v := range node.Attrs {
+		rd.dump = fmt.Sprintf("%s=%v ", a, v) + rd.dump
+	}
 	if key := childByTag(node, "key"); key != nil {
 		rd.relayKeyASCII = nodeBytes(key)
 	}

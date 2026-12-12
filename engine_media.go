@@ -84,6 +84,19 @@ func (e *engine) connectAndAllocate(ctx context.Context, rd *relayData) (*relay.
 	}
 	addr := &net.UDPAddr{IP: net.ParseIP(ep.addresses[0].ipv4), Port: int(ep.addresses[0].port)}
 	log.Info().Str("relay_name", ep.relayName).Str("addr", addr.String()).Msg("connecting media transport to relay")
+	{
+		eps := make([]string, 0, len(rd.endpoints))
+		for _, x := range rd.endpoints {
+			eps = append(eps, fmt.Sprintf("%s id=%d tok=%d auth=%d fna=%v %s:%d", x.relayName, x.relayID, x.tokenID, x.authTokenID, x.isFNA, x.addresses[0].ipv4, x.addresses[0].port))
+		}
+		sizes := make([]int, len(rd.relayTokens))
+		for i, t := range rd.relayTokens {
+			sizes[i] = len(t)
+		}
+		log.Info().Str("chosen", ep.relayName).Uint32("chosen_token_id", ep.tokenID).Uint32("chosen_auth_id", ep.authTokenID).
+			Ints("token_sizes", sizes).Strs("endpoints", eps).Interface("peer_latency", rd.peerLatency).
+			Str("relay_dump", rd.dump).Msg("relay diag")
+	}
 	e.c.diag.Emit("relay", map[string]any{
 		"event": "endpoint", "relay_name": ep.relayName,
 		"ipv4": ep.addresses[0].ipv4, "port": ep.addresses[0].port, "token_id": ep.tokenID,
@@ -377,7 +390,7 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 						return fmt.Errorf("relay send binding-success: %w", err)
 					}
 					e.c.diag.Emit("stun", map[string]any{
-						"event": "binding_request_answered",
+						"event":     "binding_request_answered",
 						"tx_id_hex": hex.EncodeToString(tx[:]), "resp_hex": hex.EncodeToString(resp),
 					})
 				}
