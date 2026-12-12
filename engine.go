@@ -989,6 +989,15 @@ func attrUint(n *waBinary.Node, key string) uint32 {
 
 const maxRelayTokens = 64
 
+// relayTokenID: o relay mais próximo vem com xtoken_id no lugar de token_id;
+// sem isso caía na credencial 0, e o relay só ligava a chamada quando ela era a certa.
+func relayTokenID(te2 *waBinary.Node) uint32 {
+	if te2.AttrGetter().OptionalString("token_id") != "" {
+		return attrUint(te2, "token_id")
+	}
+	return attrUint(te2, "xtoken_id")
+}
+
 func parseIndexedTokens(node *waBinary.Node, tag string) [][]byte {
 	var tokens [][]byte
 	kids := node.GetChildren()
@@ -1042,7 +1051,7 @@ func parseRelayData(node *waBinary.Node) *relayData {
 		ep := relayEndpoint{
 			relayID:     attrUint(te2, "relay_id"),
 			relayName:   te2.AttrGetter().String("relay_name"),
-			tokenID:     attrUint(te2, "token_id"),
+			tokenID:     relayTokenID(te2),
 			authTokenID: attrUint(te2, "auth_token_id"),
 			isFNA:       te2.AttrGetter().String("is_fna") == "1",
 			addresses: []relayAddress{{

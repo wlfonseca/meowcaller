@@ -93,7 +93,7 @@ func (e *engine) connectAndAllocate(ctx context.Context, rd *relayData) (*relay.
 		for i, t := range rd.relayTokens {
 			sizes[i] = len(t)
 		}
-		log.Info().Str("chosen", ep.relayName).Uint32("chosen_token_id", ep.tokenID).Uint32("chosen_auth_id", ep.authTokenID).
+		log.Debug().Str("chosen", ep.relayName).Uint32("chosen_token_id", ep.tokenID).Uint32("chosen_auth_id", ep.authTokenID).
 			Ints("token_sizes", sizes).Strs("endpoints", eps).Interface("peer_latency", rd.peerLatency).
 			Str("relay_dump", rd.dump).Msg("relay diag")
 	}
