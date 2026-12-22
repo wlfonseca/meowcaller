@@ -325,7 +325,11 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 	if err != nil {
 		return err
 	}
-	ch := newRelayLink(relayCh, primary)
+	var link relayChannel = relayCh
+	if inbound { // só a recebida reconecta; na feita o silêncio não pode fechar o canal
+		link = e.meterRelay(callID, primary, relayCh)
+	}
+	ch := newRelayLink(link, primary)
 	defer ch.Close()
 	relayNudge := make(chan struct{}, 1)
 	e.mu.Lock()
@@ -359,7 +363,13 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 	if inbound && direct {
 		rxCtx, stopRx := context.WithCancel(ctx)
 		defer stopRx()
-		ch.fanIn(rxCtx)
+		ch.fanIn(rxCtx, func() (relayChannel, error) {
+			c, _, err := e.connectAndAllocate(rxCtx, rd, primary, streamSsrcs, inbound)
+			if err != nil {
+				return nil, err
+			}
+			return e.meterRelay(callID, primary, c), nil
+		})
 		for i := range rd.endpoints {
 			if ep := &rd.endpoints[i]; ep != primary {
 				go e.listenRelay(rxCtx, callID, ch, rd, ep, streamSsrcs, allocateState)

@@ -57,7 +57,8 @@ func TestVoiceArrivesFromAnyRelay(t *testing.T) {
 	defer cancel()
 	main, other := newFakeRelay(), newFakeRelay()
 	link := newRelayLink(main, nil)
-	link.fanIn(ctx)
+	relayRedialBackoff = []time.Duration{time.Millisecond, time.Millisecond}
+	link.fanIn(ctx, func() (relayChannel, error) { return nil, errors.New("fora") })
 	heard := make(chan struct{}, 4)
 	go pumpListenRelay(ctx, link, other, newGroupRelayAllocateStateWithHBHFEC(nil, []byte("k"), [2]uint32{}), func() { heard <- struct{}{} })
 
@@ -107,5 +108,61 @@ func TestListenRelayKeepsAllocation(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("allocate não foi repetido")
+	}
+}
+
+func TestPrimaryRelayReconnects(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	relayRedialBackoff = []time.Duration{time.Millisecond, time.Millisecond}
+	first, second := newFakeRelay(), newFakeRelay()
+	link := newRelayLink(first, nil)
+	tries := 0
+	link.fanIn(ctx, func() (relayChannel, error) {
+		if tries++; tries == 1 {
+			return nil, errors.New("fora")
+		}
+		return second, nil
+	})
+	close(first.in)
+	second.in <- []byte{0x80, 0x78, 0, 1}
+	if got, err := recvWithin(t, link); err != nil || len(got) != 4 {
+		t.Fatalf("a voz continua depois da queda: %d bytes, err=%v", len(got), err)
+	}
+	if _, err := link.Send([]byte{7}); err != nil || len(second.sent) != 1 {
+		t.Fatalf("envio passa ao canal novo: %d, err=%v", len(second.sent), err)
+	}
+}
+
+type closableRelay struct {
+	*fakeRelay
+	closed chan struct{}
+}
+
+func (c closableRelay) Close() error { close(c.closed); return nil }
+
+func TestMeteredRelayMeasuresPingAndClosesWhenSilent(t *testing.T) {
+	old := relayRxTimeout
+	relayRxTimeout = 60 * time.Millisecond
+	defer func() { relayRxTimeout = old }()
+	f := closableRelay{newFakeRelay(), make(chan struct{})}
+	rtt := make(chan uint32, 1)
+	m := newMeteredRelay(f, func(ms uint32) { rtt <- ms })
+	ping := stun.BuildWhatsappPing([12]byte{1})
+	_, _ = m.Send(ping[:])
+	time.Sleep(20 * time.Millisecond)
+	pong := append([]byte(nil), ping[:]...)
+	pong[1] = 0x02
+	f.in <- pong
+	if _, err := m.Recv(make([]byte, 100)); err != nil {
+		t.Fatal(err)
+	}
+	if ms := <-rtt; ms < 15 || ms > 200 {
+		t.Fatalf("rtt=%d", ms)
+	}
+	select {
+	case <-f.closed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("relay mudo precisa ser fechado para reconectar")
 	}
 }

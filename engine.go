@@ -150,6 +150,7 @@ type engineCall struct {
 	// Chamada feita: relays medidos pelo celular do destinatário (<relaylatency>),
 	// relay_name -> ms. A mídia espera por eles (ou relayWait) para alocar no mesmo.
 	peerRelays map[string]uint32
+	relayRTT   map[string]uint32 // nossa medida de ping por relay
 	waitArmed  bool
 	waitDone   bool
 }
@@ -987,21 +988,26 @@ func (e *engine) onRelayLatency(ev *events.CallRelayLatency) {
 			addr:      nodeBytes(te),
 		})
 	}
-	for _, p := range probes {
-		resp := signaling.BuildRelayLatency(&signaling.RelayLatencyParams{
-			CallID:       ev.CallID,
-			To:           ev.From,
-			CallCreator:  ev.CallCreator,
-			LatencyMs:    p.latency,
-			RelayName:    p.relayName,
-			AddressBytes: p.addr,
-		})
-		resp.Attrs["id"] = e.c.wa.GenerateMessageID()
-		if err := e.c.wa.DangerousInternals().SendNode(context.Background(), resp); err != nil {
-			e.c.log.Error().Err(err).Str("call_id", ev.CallID).Msg("send relaylatency failed")
-			return
+	// O WhatsApp Web responde com a medida dele, não com a de quem ligou.
+	go func() {
+		for _, p := range probes {
+			own := e.ownRelayRTT(ev.CallID, p.relayName, time.Second, p.latency)
+			e.c.log.Info().Str("call_id", ev.CallID).Str("relay_name", p.relayName).Uint32("peer_ms", p.latency).Uint32("own_ms", own).Msg("relaylatency")
+			resp := signaling.BuildRelayLatency(&signaling.RelayLatencyParams{
+				CallID:       ev.CallID,
+				To:           ev.From,
+				CallCreator:  ev.CallCreator,
+				LatencyMs:    own,
+				RelayName:    p.relayName,
+				AddressBytes: p.addr,
+			})
+			resp.Attrs["id"] = e.c.wa.GenerateMessageID()
+			if err := e.c.wa.DangerousInternals().SendNode(context.Background(), resp); err != nil {
+				e.c.log.Error().Err(err).Str("call_id", ev.CallID).Msg("send relaylatency failed")
+				return
+			}
 		}
-	}
+	}()
 }
 
 // recordPeerRelays guarda as latências que o destinatário mediu e tenta subir a mídia.

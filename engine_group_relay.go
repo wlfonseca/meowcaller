@@ -239,7 +239,11 @@ func (l *relayLink) Send(packet []byte) (int, error) {
 	n, err := ch.Send(packet)
 	if err != nil && l.replaced(swaps) {
 		ch, _ = l.current()
-		return ch.Send(packet)
+		n, err = ch.Send(packet)
+	}
+	// Com reconexão ligada quem decide o fim é a leitura; aqui o pacote só se perde.
+	if err != nil && l.inbox != nil && !l.isClosed() {
+		return len(packet), nil
 	}
 	return n, err
 }
@@ -267,6 +271,12 @@ func (l *relayLink) recvCurrent(buf []byte) (int, error) {
 		}
 		return n, err
 	}
+}
+
+func (l *relayLink) isClosed() bool {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	return l.closed
 }
 
 func (l *relayLink) BufferedAmount() uint64 {
