@@ -54,6 +54,7 @@ func (e *engine) maybeStartMedia(callID string) {
 		}
 		m.relay.peerLatency = pl
 	}
+	m.relay.inbound = m.direction == CallDirectionIncoming
 	m.started = true
 	mctx, cancel := context.WithCancel(context.Background())
 	m.cancel = cancel

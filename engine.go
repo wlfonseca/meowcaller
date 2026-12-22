@@ -73,6 +73,9 @@ type engineCall struct {
 // escolher o relay sem ele.
 const relayWait = 3 * time.Second
 
+// acceptWait: quanto a recebida espera o primeiro <mute_v2> antes de mandar o <accept> sem ele.
+const acceptWait = 2 * time.Second
+
 // newEngine creates the engine for a Client.
 func newEngine(c *Client) *engine {
 	return &engine{c: c, calls: map[string]*engineCall{}}
@@ -356,6 +359,12 @@ func (e *engine) answer(c *Call) error {
 
 	c.setPhase(CallPhaseConnecting)
 	e.maybeStartMedia(c.id)
+	// Nem todo celular manda o <mute_v2> inicial; sem isto quem ligou fica ouvindo chamar.
+	time.AfterFunc(acceptWait, func() {
+		if c.State() != CallPhaseEnded {
+			e.sendAccept(c.id, m.from, m.creator)
+		}
+	})
 	return nil
 }
 
@@ -561,6 +570,11 @@ func (e *engine) onCallAck(ack *waBinary.Node) {
 		callID := ""
 		if en := findChild(ack, "error"); en != nil {
 			callID = en.AttrGetter().String("call-id")
+		}
+		// Só a recusa da oferta encerra: com 500 no <accept> quem ligou já pode estar conectado.
+		if t := ack.AttrGetter().OptionalString("type"); t != "" && t != "offer" {
+			e.c.log.Warn().Str("call_id", callID).Str("error_code", errCode).Str("ack_type", t).Msg("server error ack on a call stanza; keeping the call")
+			return
 		}
 		e.c.log.Warn().Str("call_id", callID).Str("error_code", errCode).Msg("call rejected by server")
 		e.stopMedia(callID)
@@ -890,6 +904,7 @@ type relayEndpoint struct {
 }
 
 type relayData struct {
+	inbound       bool              // chamada recebida: escolhe o relay is_fna
 	peerLatency   map[string]uint32 // chamada de saída: relay_name -> latência medida pelo destinatário
 	relayKeyASCII []byte            // raw <key> content — the STUN MESSAGE-INTEGRITY key
 	relayTokens   [][]byte          // indexed <token id=…>
@@ -1066,7 +1081,17 @@ func parseRelayData(node *waBinary.Node) *relayData {
 
 // getMediaRelayEndpoint prefers an outbound (non-FNA, auth_token_id≠0) endpoint, else
 // any non-FNA, else the first.
+//
+// Chamada recebida: a voz de quem liga chega pelo relay marcado is_fna=1; em outro relay
+// a chamada conecta e ninguém é ouvido (purpshell/meowcaller#9).
 func getMediaRelayEndpoint(rd *relayData) *relayEndpoint {
+	if rd.inbound {
+		for i := range rd.endpoints {
+			if e := &rd.endpoints[i]; e.isFNA {
+				return e
+			}
+		}
+	}
 	// Chamada de saída: o relay em comum com o destinatário de menor latência dele.
 	if len(rd.peerLatency) > 0 {
 		var best *relayEndpoint

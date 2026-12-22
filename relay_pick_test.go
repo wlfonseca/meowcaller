@@ -3,6 +3,7 @@ package meowcaller
 import (
 	"testing"
 
+	"github.com/rs/zerolog"
 	waBinary "go.mau.fi/whatsmeow/binary"
 )
 
@@ -48,5 +49,39 @@ func TestParseRelayDataUsesXTokenID(t *testing.T) {
 	}
 	if rd.endpoints[0].tokenID != 1 {
 		t.Fatalf("token_id presente continua valendo, veio %d", rd.endpoints[0].tokenID)
+	}
+}
+
+func TestGetMediaRelayEndpointInboundUsesCallerFNARelay(t *testing.T) {
+	rd := &relayData{endpoints: []relayEndpoint{
+		{relayName: "for2c01"}, {relayName: "fjdo10c02", isFNA: true, authTokenID: 1}, {relayName: "gig4c02"},
+	}}
+	if got := getMediaRelayEndpoint(rd); got.relayName != "for2c01" {
+		t.Fatalf("chamada feita não muda: for2c01, veio %s", got.relayName)
+	}
+	rd.inbound = true
+	if got := getMediaRelayEndpoint(rd); got.relayName != "fjdo10c02" {
+		t.Fatalf("recebida: relay FNA de quem liga, veio %s", got.relayName)
+	}
+	rd.endpoints = rd.endpoints[:1]
+	if got := getMediaRelayEndpoint(rd); got.relayName != "for2c01" {
+		t.Fatalf("recebida sem FNA: regra padrão, veio %s", got.relayName)
+	}
+}
+
+func TestErrorAckOnlyOnOfferEndsCall(t *testing.T) {
+	for typ, ends := range map[string]bool{"accept": false, "offer": true, "": true} {
+		c := &Client{log: zerolog.Nop()}
+		e := newEngine(c)
+		call := &Call{eng: e, id: "CID", phase: CallPhaseConnecting}
+		e.entry("CID").call = call
+		attrs := waBinary.Attrs{"class": "call", "error": "500"}
+		if typ != "" {
+			attrs["type"] = typ
+		}
+		e.onCallAck(&waBinary.Node{Tag: "ack", Attrs: attrs, Content: []waBinary.Node{{Tag: "error", Attrs: waBinary.Attrs{"call-id": "CID"}}}})
+		if got := call.State() == CallPhaseEnded; got != ends {
+			t.Fatalf("type=%q: encerrou=%v, esperado %v", typ, got, ends)
+		}
 	}
 }
