@@ -16,11 +16,11 @@ import (
 
 	"github.com/purpshell/meowcaller/internal/e2ehook"
 	"github.com/purpshell/meowcaller/signaling"
-	"github.com/polymorfa/hypermeow"
-	waBinary "github.com/polymorfa/hypermeow/binary"
-	"github.com/polymorfa/hypermeow/proto/waE2E"
-	"github.com/polymorfa/hypermeow/types"
-	"github.com/polymorfa/hypermeow/types/events"
+	"go.mau.fi/whatsmeow"
+	waBinary "go.mau.fi/whatsmeow/binary"
+	"go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/types"
+	"go.mau.fi/whatsmeow/types/events"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -146,7 +146,15 @@ type engineCall struct {
 	// carries a relay allocation, so a relay migration is not left for the next
 	// keepalive tick.
 	relayNudge chan struct{}
+
+	// Chamada feita: relays medidos pelo celular do destinatário (<relaylatency>),
+	// relay_name -> ms. A mídia espera por eles (ou relayWait) para alocar no mesmo.
+	peerRelays map[string]uint32
+	waitArmed  bool
+	waitDone   bool
 }
+
+const relayWait = 3 * time.Second
 
 // newEngine creates the engine for a Client.
 func newEngine(c *Client) *engine {
@@ -952,11 +960,18 @@ func (e *engine) onRelay(callID string, data *waBinary.Node) {
 // relay election). It does not send the accept; Answer does.
 func (e *engine) onRelayLatency(ev *events.CallRelayLatency) {
 	m := e.lookup(ev.CallID)
-	if m == nil || m.direction != CallDirectionIncoming {
+	if m == nil {
 		return
 	}
 	rl := findChild(ev.Data, "relaylatency")
 	if rl == nil {
+		return
+	}
+	if m.direction == CallDirectionOutgoing {
+		e.recordPeerRelays(ev.CallID, rl)
+		return
+	}
+	if m.direction != CallDirectionIncoming {
 		return
 	}
 	var probes []rlProbe
@@ -987,6 +1002,39 @@ func (e *engine) onRelayLatency(ev *events.CallRelayLatency) {
 			return
 		}
 	}
+}
+
+// recordPeerRelays guarda as latências que o destinatário mediu e tenta subir a mídia.
+func (e *engine) recordPeerRelays(callID string, rl *waBinary.Node) {
+	e.mu.Lock()
+	m := e.calls[callID]
+	if m == nil {
+		e.mu.Unlock()
+		return
+	}
+	if m.peerRelays == nil {
+		m.peerRelays = map[string]uint32{}
+	}
+	for i := range rl.GetChildren() {
+		te := &rl.GetChildren()[i]
+		if te.Tag != "te" {
+			continue
+		}
+		ag := te.AttrGetter()
+		name := ag.String("relay_name")
+		lat := decodeLatency(ag.String("latency"))
+		if lat == 0 {
+			lat = decodeLatency(ag.String("xlatency"))
+		}
+		if name == "" || lat == 0 {
+			continue
+		}
+		if old, ok := m.peerRelays[name]; !ok || lat < old {
+			m.peerRelays[name] = lat
+		}
+	}
+	e.mu.Unlock()
+	e.maybeStartMedia(callID)
 }
 
 // onPreAccept records that the peer's device received and started preparing an outgoing call.
@@ -1751,6 +1799,7 @@ type relayData struct {
 	relayTokens   [][]byte // indexed <token id=…>
 	endpoints     []relayEndpoint
 	peerJID       types.JID
+	peerLatency   map[string]uint32 // chamada feita: latência medida pelo destinatário
 }
 
 func nodeBytes(n *waBinary.Node) []byte {
@@ -1912,7 +1961,20 @@ func parseRelayData(node *waBinary.Node) *relayData {
 // any non-FNA, else the first. For an inbound call the caller's uplink RTP lands on their
 // FNA-marked relay, so we must allocate on that same relay or the relay never bridges the
 // peer's media (the callee connects but hears nothing).
+//
+// Chamada feita: o relay em comum com o destinatário de menor latência medida por ele.
 func getMediaRelayEndpoint(rd *relayData, inbound bool) *relayEndpoint {
+	var best *relayEndpoint
+	var bestLat uint32
+	for i := range rd.endpoints {
+		e := &rd.endpoints[i]
+		if lat, ok := rd.peerLatency[e.relayName]; ok && !e.isFNA && (best == nil || lat < bestLat) {
+			best, bestLat = e, lat
+		}
+	}
+	if best != nil && !inbound {
+		return best
+	}
 	if inbound {
 		for i := range rd.endpoints {
 			if e := &rd.endpoints[i]; e.isFNA {

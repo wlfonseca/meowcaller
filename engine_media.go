@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"net"
 	"sync"
@@ -67,6 +68,22 @@ func (e *engine) maybeStartMedia(callID string) {
 	if !m.group && len(m.callKey) == 0 {
 		e.mu.Unlock()
 		return
+	}
+	if !m.group && m.direction == CallDirectionOutgoing {
+		if len(m.peerRelays) == 0 && !m.waitDone {
+			if !m.waitArmed {
+				m.waitArmed = true
+				time.AfterFunc(relayWait, func() {
+					e.mu.Lock()
+					m.waitDone = true
+					e.mu.Unlock()
+					e.maybeStartMedia(callID)
+				})
+			}
+			e.mu.Unlock()
+			return
+		}
+		m.relay.peerLatency = maps.Clone(m.peerRelays)
 	}
 	rd := m.relay
 	if m.group {
@@ -149,7 +166,7 @@ func (e *engine) connectAndAllocate(ctx context.Context, rd *relayData, streamSs
 		return nil, nil, fmt.Errorf("relay has no usable endpoint")
 	}
 	addr := &net.UDPAddr{IP: net.ParseIP(ep.addresses[0].ipv4), Port: int(ep.addresses[0].port)}
-	log.Info().Str("relay_name", ep.relayName).Str("addr", addr.String()).Msg("connecting media transport to relay")
+	log.Info().Str("relay_name", ep.relayName).Str("addr", addr.String()).Bool("fna", ep.isFNA).Bool("inbound", inbound).Int("endpoints", len(rd.endpoints)).Msg("connecting media transport to relay")
 	e.c.diag.Emit("relay", map[string]any{
 		"event": "endpoint", "relay_name": ep.relayName,
 		"ipv4": ep.addresses[0].ipv4, "port": ep.addresses[0].port, "token_id": ep.tokenID,

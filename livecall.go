@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/purpshell/meowcaller/signaling"
-	"github.com/polymorfa/hypermeow/types"
+	"go.mau.fi/whatsmeow/types"
 )
 
 // Call is one live direct or group call. A direct call may become an ad-hoc group
@@ -16,19 +16,19 @@ type Call struct {
 	id   string
 	peer types.JID
 
-	mu                        sync.Mutex
-	phase                     CallPhase
-	player                    *Player
-	sink                      AudioSink
-	onReady                   func()
-	onEnd                     func(reason string)
-	onState                   func(CallPhase)
-	onPeerAccept              func()
-	peerAccepted              bool
-	acceptNotified            bool
-	onMuteState               func(muted bool)
-	localMuted                bool
-	muteAnnounced             bool
+	mu             sync.Mutex
+	phase          CallPhase
+	player         *Player
+	sink           AudioSink
+	onReady        func()
+	onEnd          func(reason string)
+	onState        func(CallPhase)
+	onPeerAccept   func()
+	peerAccepted   bool
+	acceptNotified bool
+	onMuteState    func(muted bool)
+	localMuted     bool
+	muteAnnounced  bool
 	// muteSendMu orders this side's mute_v2 sends, so the initial announcement
 	// cannot overtake a later SetMuted on the wire.
 	muteSendMu                sync.Mutex
