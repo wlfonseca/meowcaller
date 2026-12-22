@@ -159,9 +159,8 @@ func (e *engine) terminateAfterMediaLoss(callID string, owner *engineCall) {
 // the channel and the allocate bytes (re-sent by the keepalive).
 //
 // NOT VALIDATED: live-relay only.
-func (e *engine) connectAndAllocate(ctx context.Context, rd *relayData, streamSsrcs [9]uint32, inbound bool) (*relay.RelayMediaChannel, []byte, error) {
+func (e *engine) connectAndAllocate(ctx context.Context, rd *relayData, ep *relayEndpoint, streamSsrcs [9]uint32, inbound bool) (*relay.RelayMediaChannel, []byte, error) {
 	log := e.c.log
-	ep := getMediaRelayEndpoint(rd, inbound)
 	if ep == nil || len(ep.addresses) == 0 {
 		return nil, nil, fmt.Errorf("relay has no usable endpoint")
 	}
@@ -321,11 +320,12 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 	if err != nil {
 		return err
 	}
-	relayCh, allocate, err := e.connectAndAllocate(ctx, rd, streamSsrcs, inbound)
+	primary := getMediaRelayEndpoint(rd, inbound)
+	relayCh, allocate, err := e.connectAndAllocate(ctx, rd, primary, streamSsrcs, inbound)
 	if err != nil {
 		return err
 	}
-	ch := newRelayLink(relayCh, getMediaRelayEndpoint(rd, inbound))
+	ch := newRelayLink(relayCh, primary)
 	defer ch.Close()
 	relayNudge := make(chan struct{}, 1)
 	e.mu.Lock()
@@ -351,6 +351,20 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 			"event": "consent_ping_sent", "tx_id_hex": hex.EncodeToString(ptx[:]),
 			"ping_hex": hex.EncodeToString(initPing[:]),
 		})
+	}
+
+	e.mu.Lock()
+	direct := e.calls[callID] != nil && !e.calls[callID].group
+	e.mu.Unlock()
+	if inbound && direct {
+		rxCtx, stopRx := context.WithCancel(ctx)
+		defer stopRx()
+		ch.fanIn(rxCtx)
+		for i := range rd.endpoints {
+			if ep := &rd.endpoints[i]; ep != primary {
+				go e.listenRelay(rxCtx, callID, ch, rd, ep, streamSsrcs, allocateState)
+			}
+		}
 	}
 
 	log.Info().

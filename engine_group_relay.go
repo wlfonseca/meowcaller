@@ -2,6 +2,7 @@ package meowcaller
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"sync"
 
@@ -209,6 +210,8 @@ type relayLink struct {
 	endpoint *relayEndpoint
 	swaps    uint64
 	closed   bool
+	inbox    chan relayPacket // não nil: Recv lê daqui (ver fanIn)
+	done     <-chan struct{}
 }
 
 func newRelayLink(ch relayChannel, endpoint *relayEndpoint) *relayLink {
@@ -244,6 +247,18 @@ func (l *relayLink) Send(packet []byte) (int, error) {
 // Recv reads from the current channel, moving on to the replacement when the
 // channel it was reading from is swapped out.
 func (l *relayLink) Recv(buf []byte) (int, error) {
+	if l.inbox == nil {
+		return l.recvCurrent(buf)
+	}
+	select {
+	case p := <-l.inbox:
+		return copy(buf, p.data), p.err
+	case <-l.done:
+		return 0, context.Canceled
+	}
+}
+
+func (l *relayLink) recvCurrent(buf []byte) (int, error) {
 	for {
 		ch, swaps := l.current()
 		n, err := ch.Recv(buf)
