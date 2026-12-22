@@ -100,8 +100,8 @@ func (e *engine) meterRelay(callID string, ep *relayEndpoint, ch relayChannel) r
 }
 
 // ownRelayRTT espera um pouco pela nossa medida do relay; sem ela vale fallback.
-func (e *engine) ownRelayRTT(callID, relayName string, wait time.Duration, fallback uint32) uint32 {
-	for deadline := time.Now().Add(wait); ; time.Sleep(50 * time.Millisecond) {
+func (e *engine) ownRelayRTT(callID, relayName string, deadline time.Time, fallback uint32) uint32 {
+	for ; ; time.Sleep(50 * time.Millisecond) {
 		e.mu.Lock()
 		m := e.calls[callID]
 		var ms uint32

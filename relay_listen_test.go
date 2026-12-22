@@ -166,3 +166,20 @@ func TestMeteredRelayMeasuresPingAndClosesWhenSilent(t *testing.T) {
 		t.Fatal("relay mudo precisa ser fechado para reconectar")
 	}
 }
+
+func TestOwnRelayRTTSharesOneDeadline(t *testing.T) {
+	e := &engine{calls: map[string]*engineCall{"c": {relayRTT: map[string]uint32{"gru": 12}}}}
+	start := time.Now()
+	deadline := start.Add(80 * time.Millisecond)
+	if ms := e.ownRelayRTT("c", "gru", deadline, 99); ms != 12 {
+		t.Fatalf("medida própria: %d", ms)
+	}
+	for _, name := range []string{"a", "b", "d"} {
+		if ms := e.ownRelayRTT("c", name, deadline, 99); ms != 99 {
+			t.Fatalf("sem medida devolve a do outro lado: %d", ms)
+		}
+	}
+	if d := time.Since(start); d > 400*time.Millisecond {
+		t.Fatalf("esperou por servidor: %v", d)
+	}
+}

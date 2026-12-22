@@ -990,8 +990,9 @@ func (e *engine) onRelayLatency(ev *events.CallRelayLatency) {
 	}
 	// O WhatsApp Web responde com a medida dele, não com a de quem ligou.
 	go func() {
+		deadline := time.Now().Add(time.Second) // um prazo para todos: a resposta não pode atrasar por servidor
 		for _, p := range probes {
-			own := e.ownRelayRTT(ev.CallID, p.relayName, time.Second, p.latency)
+			own := e.ownRelayRTT(ev.CallID, p.relayName, deadline, p.latency)
 			e.c.log.Info().Str("call_id", ev.CallID).Str("relay_name", p.relayName).Uint32("peer_ms", p.latency).Uint32("own_ms", own).Msg("relaylatency")
 			resp := signaling.BuildRelayLatency(&signaling.RelayLatencyParams{
 				CallID:       ev.CallID,
