@@ -20,6 +20,7 @@ type Call struct {
 	phase          CallPhase
 	player         *Player
 	sink           AudioSink
+	inboundAudio   func() InboundAudioStats
 	onReady        func()
 	onEnd          func(reason string)
 	onState        func(CallPhase)
@@ -51,6 +52,23 @@ type Call struct {
 	handRaises                map[types.JID]bool
 	onScreenShare             func(ScreenShareState)
 	screenShares              map[types.JID]ScreenShareState
+}
+
+func (c *Call) setInboundAudioStats(fn func() InboundAudioStats) {
+	c.mu.Lock()
+	c.inboundAudio = fn
+	c.mu.Unlock()
+}
+
+// InboundAudioStats devolve as medidas da voz recebida até agora, inclusive após o fim.
+func (c *Call) InboundAudioStats() InboundAudioStats {
+	c.mu.Lock()
+	fn := c.inboundAudio
+	c.mu.Unlock()
+	if fn == nil {
+		return InboundAudioStats{}
+	}
+	return fn()
 }
 
 // GroupCallState is a sanitized group-call roster. Transaction zero may contain

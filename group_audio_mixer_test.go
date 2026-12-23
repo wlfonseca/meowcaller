@@ -1,6 +1,9 @@
 package meowcaller
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 type constantFrameParticipantDecoder struct {
 	value float32
@@ -208,16 +211,12 @@ func TestParticipantAudioSinkFramerPreservesPublicFrameContract(t *testing.T) {
 func TestParticipantAudioMixerTransitionWaitsForSecondRemote(t *testing.T) {
 	playout := newAudioPlayoutBuffer()
 	sink := &playoutTestSink{}
-	if _, err := playout.Push(0, constantPCM(FrameSamples, 0.2), sink); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := playout.Push(FrameSamples, constantPCM(FrameSamples, 0.3), sink); err != nil {
-		t.Fatal(err)
-	}
+	playout.Push(1, 0, constantPCM(FrameSamples, 0.2), time.Time{})
+	playout.Push(2, FrameSamples, constantPCM(FrameSamples, 0.3), time.Time{})
 	if shouldStartParticipantMixing([]string{"peer"}) {
 		t.Fatal("invite-stage roster with one remote enabled group mixing")
 	}
-	if len(sink.frames) != 0 || playout.pending == nil || len(playout.prefill) != 1 {
+	if len(sink.frames) != 0 || len(playout.frames) != 2 {
 		t.Fatal("invite-stage roster disturbed buffered direct audio")
 	}
 	if !shouldStartParticipantMixing([]string{"peer", "added"}) {
@@ -226,7 +225,7 @@ func TestParticipantAudioMixerTransitionWaitsForSecondRemote(t *testing.T) {
 	if err := playout.Drain(sink); err != nil {
 		t.Fatalf("transition drain: %v", err)
 	}
-	if got := frameLengths(sink.frames); len(got) != 2 || got[0] != FrameSamples || got[1] != FrameSamples {
-		t.Fatalf("transition handoff frames = %v, want [%d %d]", got, FrameSamples, FrameSamples)
+	if len(sink.frames) != 2 || len(sink.frames[0]) != FrameSamples || len(sink.frames[1]) != FrameSamples {
+		t.Fatalf("transition handoff frames = %d, want 2 of %d samples", len(sink.frames), FrameSamples)
 	}
 }

@@ -26,6 +26,7 @@ type decodedParticipantAudio struct {
 	SSRC          uint32
 	Timestamp     uint32
 	PCM           []float32
+	OversizedSID  bool
 }
 
 type unprotectedParticipantMedia struct {
@@ -875,5 +876,6 @@ func (r *participantReceiveRegistry) DecodeAudio(packet []byte) (decodedParticip
 		UserJID:       receiver.userJID, DeviceJID: receiver.deviceJID,
 		PID: receiver.pid, HasPID: receiver.hasPID, SSRC: authenticatedHeader.Ssrc,
 		Timestamp: authenticatedHeader.Timestamp, PCM: pcm,
+		OversizedSID: len(payload) > 20 && payload[0] != 0x92 && payload[0]&0xC0 == 0x80,
 	}, true
 }

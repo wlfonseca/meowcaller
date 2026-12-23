@@ -512,8 +512,54 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 		audioPlayoutMu.Lock()
 		defer audioPlayoutMu.Unlock()
 		_, sink := callPlayerSink(call)
-		_ = audioPlayout.Flush(sink)
+		_ = audioPlayout.Drain(sink)
 	}()
+	go func() {
+		ticker := time.NewTicker(time.Duration(FrameSamples) * time.Second / SampleRate)
+		defer ticker.Stop()
+		playing := false
+		var writeFailures uint64
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+			audioPlayoutMu.Lock()
+			if groupMixing.Load() {
+				audioPlayoutMu.Unlock()
+				continue
+			}
+			frame := audioPlayout.Next()
+			// Sem destino ainda, o bloco é descartado: quem atende entra no ao vivo.
+			if _, sink := callPlayerSink(call); frame != nil && sink != nil {
+				if err := sink.WriteFrame(frame); err != nil {
+					if writeFailures++; writeFailures == 1 {
+						log.Warn().Err(err).Msg("failed to write WhatsApp audio")
+					}
+				} else if !playing {
+					playing = true
+					log.Info().Int("prefill_ms", audioPlayoutBaseDelay*1000/SampleRate).Msg("started continuous inbound audio playout")
+				}
+			}
+			audioPlayoutMu.Unlock()
+		}
+	}()
+	defer func() {
+		audioPlayoutMu.Lock()
+		st := audioPlayout.stats
+		audioPlayoutMu.Unlock()
+		log.Info().Int("packets", st.Packets).Int("lost", st.Lost).Int("pauses", st.Pauses).Int("late", st.Late).
+			Int("concealed", st.Concealed).Int("arrival_gaps", st.ArrivalGaps).Dur("arrival_gap_max", st.ArrivalGapMax).
+			Dur("delay_max", st.DelayMax).Int("oversized_sid", st.OversizedSID).Msg("inbound audio summary")
+	}()
+	if call != nil {
+		call.setInboundAudioStats(func() InboundAudioStats {
+			audioPlayoutMu.Lock()
+			defer audioPlayoutMu.Unlock()
+			return audioPlayout.stats
+		})
+	}
 	audioMixer := newParticipantAudioMixer()
 	var audioSinkFramer participantAudioSinkFramer
 	go func() {
@@ -1266,13 +1312,9 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 		if mixedMode {
 			audioMixer.Add(audio.ParticipantID, audio.PCM)
 		} else {
-			_, sink := callPlayerSink(call)
-			playoutStarted, playoutErr := audioPlayout.Push(audio.Timestamp, audio.PCM, sink)
-			if playoutErr != nil {
-				log.Warn().Err(playoutErr).Msg("failed to write timestamp-aligned WhatsApp audio")
-			}
-			if playoutStarted {
-				log.Info().Int("prefill_ms", audioPlayoutPrefillSamples*1000/SampleRate).Msg("started timestamp-aligned inbound audio playout")
+			audioPlayout.Push(vh.SequenceNumber, audio.Timestamp, audio.PCM, time.Now())
+			if audio.OversizedSID {
+				audioPlayout.stats.OversizedSID++
 			}
 		}
 		if playoutLocked {
