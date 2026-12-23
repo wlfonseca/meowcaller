@@ -503,6 +503,7 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 		}
 	}
 	audioPlayout := newAudioPlayoutBuffer()
+	var sentVoice sentAudio
 	var audioPlayoutMu sync.Mutex
 	var groupMixing atomic.Bool
 	defer func() {
@@ -551,7 +552,9 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 		audioPlayoutMu.Unlock()
 		log.Info().Int("packets", st.Packets).Int("lost", st.Lost).Int("pauses", st.Pauses).Int("late", st.Late).
 			Int("concealed", st.Concealed).Int("arrival_gaps", st.ArrivalGaps).Dur("arrival_gap_max", st.ArrivalGapMax).
-			Dur("delay_max", st.DelayMax).Int("oversized_sid", st.OversizedSID).Msg("inbound audio summary")
+			Dur("delay_max", st.DelayMax).Int("oversized_sid", st.OversizedSID).
+			Int("inactive", st.Decode.Inactive).Int("envelopes", st.Decode.Envelopes).Int("bad_frames", st.Decode.Concealed).
+			Int("unsupported", st.Decode.Unsupported).Int("nacks_in", st.NacksIn).Int("resent", st.Resent).Dur("rtt", st.RTT).Msg("inbound audio summary")
 	}()
 	if call != nil {
 		call.setInboundAudioStats(func() InboundAudioStats {
@@ -775,6 +778,7 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 			if err != nil {
 				continue
 			}
+			sentVoice.add(uint16(packet[2])<<8|uint16(packet[3]), packet)
 			e.c.diag.Emit("media_out", map[string]any{
 				"frame": txCount, "frame_samples": len(frame), "pcm_rms": rmsFloat32(frame),
 				"payload_len": len(payload), "packet_len": len(packet),
@@ -1066,6 +1070,24 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 				vsender.peerRequestedKeyframe()
 				log.Debug().Uint32("video_ssrc", videoSelfSsrc).Msg("peer requested a video keyframe")
 			}
+			asked, resent := rtp.ParseNacks(plain, ssrc), 0
+			for _, seq := range asked {
+				if packet := sentVoice.get(seq); packet != nil {
+					if _, err := ch.Send(packet); err == nil {
+						resent++
+					}
+				}
+			}
+			rtt, hasRTT := rtp.ParseRoundTripMs(plain, ssrc, uint64(time.Now().UnixMilli()))
+			if len(asked) > 0 || hasRTT {
+				audioPlayoutMu.Lock()
+				audioPlayout.stats.NacksIn += len(asked)
+				audioPlayout.stats.Resent += resent
+				if hasRTT {
+					audioPlayout.stats.RTT = time.Duration(rtt) * time.Millisecond
+				}
+				audioPlayoutMu.Unlock()
+			}
 			if reportSsrc, ntpSeconds, ntpFraction, ok := rtp.ParseSenderReportTiming(plain); ok {
 				nowMs := uint64(time.Now().UnixMilli())
 				audioReception.ObserveSenderReport(reportSsrc, ntpSeconds, ntpFraction, nowMs)
@@ -1312,7 +1334,8 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 		if mixedMode {
 			audioMixer.Add(audio.ParticipantID, audio.PCM)
 		} else {
-			audioPlayout.Push(vh.SequenceNumber, audio.Timestamp, audio.PCM, time.Now())
+			audioPlayout.Push(vh.SequenceNumber, audio.PlayoutTS, audio.PCM, time.Now())
+			audioPlayout.stats.Decode = audio.DecodeStats
 			if audio.OversizedSID {
 				audioPlayout.stats.OversizedSID++
 			}

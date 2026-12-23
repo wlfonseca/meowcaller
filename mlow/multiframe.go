@@ -59,3 +59,28 @@ func splitMultiframe(p []byte) ([][]byte, bool) {
 	}
 	return frames, true
 }
+
+// TimestampLead is how many samples of a payload come before its RTP timestamp: the
+// timestamp of a multiframe envelope belongs to its last packet.
+func TimestampLead(payload []byte) int {
+	if !isMultiframe(payload) {
+		return 0
+	}
+	frames, ok := splitMultiframe(payload)
+	if !ok {
+		return 0
+	}
+	lead := 0
+	for _, f := range frames[:len(frames)-1] {
+		lead += silenceSamples(ParseSmplTOC(f[0]).FrameMs)
+	}
+	if lead+silenceSamples(ParseSmplTOC(frames[len(frames)-1][0]).FrameMs) > maxPacketSamps {
+		return 0
+	}
+	return lead
+}
+
+// IsSilencePayload reports a bare SID packet, which carries no sound.
+func IsSilencePayload(payload []byte) bool {
+	return len(payload) > 0 && !isMultiframe(payload) && payload[0]&0xC0 == 0x80
+}

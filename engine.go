@@ -1301,6 +1301,7 @@ func (e *engine) applyVoipSettingsCodec(m *engineCall, node *waBinary.Node, call
 		Str("call_id", callID).
 		Str("codec", m.codec.String()).
 		Bool("use_mlow_codec_v1", vs.UseMlowCodecV1).
+		Strs("tuning", signaling.MediaTuning(content)).
 		Msg("selected audio codec from voip_settings")
 }
 

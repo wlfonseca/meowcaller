@@ -1,6 +1,10 @@
 package meowcaller
 
-import "time"
+import (
+	"time"
+
+	"github.com/purpshell/meowcaller/mlow"
+)
 
 // Tocador da voz recebida, no papel do NetEQ do WhatsApp Web: entrega um bloco a cada
 // 60 ms, na posição do timestamp RTP. O celular que liga para de transmitir quando
@@ -25,6 +29,10 @@ type InboundAudioStats struct {
 	ArrivalGapMax time.Duration
 	DelayMax      time.Duration
 	OversizedSID  int // "silêncio" grande demais: indício de RED não tratado
+	Decode        mlow.DecodeStats
+	NacksIn       int           // pedaços da nossa voz que o outro lado pediu de novo
+	Resent        int           // desses, os que ainda tínhamos e reenviamos
+	RTT           time.Duration // o último medido pelos relatórios do outro lado
 }
 
 type audioPlayoutFrame struct {

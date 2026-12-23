@@ -27,6 +27,8 @@ type decodedParticipantAudio struct {
 	Timestamp     uint32
 	PCM           []float32
 	OversizedSID  bool
+	PlayoutTS     uint32 // onde o som do pacote começa; difere de Timestamp no envelope
+	DecodeStats   mlow.DecodeStats
 }
 
 type unprotectedParticipantMedia struct {
@@ -871,11 +873,17 @@ func (r *participantReceiveRegistry) DecodeAudio(packet []byte) (decodedParticip
 		return decodedParticipantAudio{}, false
 	}
 	pcm := receiver.decoder.Decode(payload)
+	var stats mlow.DecodeStats
+	if d, ok := receiver.decoder.(interface{ Stats() mlow.DecodeStats }); ok {
+		stats = d.Stats()
+	}
 	return decodedParticipantAudio{
 		ParticipantID: receiver.participantID,
 		UserJID:       receiver.userJID, DeviceJID: receiver.deviceJID,
 		PID: receiver.pid, HasPID: receiver.hasPID, SSRC: authenticatedHeader.Ssrc,
 		Timestamp: authenticatedHeader.Timestamp, PCM: pcm,
-		OversizedSID: len(payload) > 20 && payload[0] != 0x92 && payload[0]&0xC0 == 0x80,
+		OversizedSID: len(payload) > 20 && mlow.IsSilencePayload(payload),
+		PlayoutTS:    authenticatedHeader.Timestamp - uint32(mlow.TimestampLead(payload)),
+		DecodeStats:  stats,
 	}, true
 }

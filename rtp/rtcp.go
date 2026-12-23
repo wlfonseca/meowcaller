@@ -12,7 +12,9 @@ import (
 
 const (
 	RtcpPtSr         uint8 = 200
+	RtcpPtRr         uint8 = 201
 	RtcpPtSdes       uint8 = 202
+	RtcpPtRtpfb      uint8 = 205
 	RtcpPtPsfb       uint8 = 206
 	RtcpPtWaCompact  uint8 = 208
 	RtcpPtWaCompact2 uint8 = 209
@@ -436,4 +438,66 @@ func RtcpRequestsKeyframe(data []byte, localVideoSsrc uint32) bool {
 		offset += packetLen
 	}
 	return false
+}
+
+// maxNackSequences is how many sequences the WhatsApp client acts on per request.
+const maxNackSequences = 100
+
+// ParseNacks returns the sequence numbers of mediaSsrc that a decrypted RTCP packet
+// asks to be sent again (RFC 4585 generic NACK). WhatsApp sets bit 0x10 of the format.
+func ParseNacks(data []byte, mediaSsrc uint32) []uint16 {
+	var seqs []uint16
+	eachRtcpPacket(data, func(p []byte) {
+		if p[1] != RtcpPtRtpfb || p[0]&0x0f != 1 || len(p) < 16 || binary.BigEndian.Uint32(p[8:12]) != mediaSsrc {
+			return
+		}
+		for fci := p[12:]; len(fci) >= 4; fci = fci[4:] {
+			pid, lost := binary.BigEndian.Uint16(fci), binary.BigEndian.Uint16(fci[2:])
+			for i := uint16(0); i <= 16; i++ {
+				if (i == 0 || lost>>(i-1)&1 != 0) && len(seqs) < maxNackSequences {
+					seqs = append(seqs, pid+i)
+				}
+			}
+		}
+	})
+	return seqs
+}
+
+// ParseRoundTripMs reads the peer's report about localSsrc and returns the round trip
+// (RFC 3550 6.4.1); ok=false when it carries no report about a Sender Report of ours.
+func ParseRoundTripMs(data []byte, localSsrc uint32, nowMs uint64) (ms int, ok bool) {
+	eachRtcpPacket(data, func(p []byte) {
+		blocks := 0
+		switch p[1] {
+		case RtcpPtSr:
+			blocks = 28
+		case RtcpPtRr:
+			blocks = 8
+		default:
+			return
+		}
+		for n := int(p[0] & 0x0f); n > 0 && len(p) >= blocks+24; n, blocks = n-1, blocks+24 {
+			b := p[blocks:]
+			lsr := binary.BigEndian.Uint32(b[16:])
+			if binary.BigEndian.Uint32(b) != localSsrc || lsr == 0 {
+				continue
+			}
+			now := uint32((nowMs/1000+ntpUnixOffsetSecs)<<16) | uint32(nowMs%1000*65536/1000)
+			if d := int32(now - lsr - binary.BigEndian.Uint32(b[20:])); d >= 0 {
+				ms, ok = int(int64(d)*1000/65536), true
+			}
+		}
+	})
+	return ms, ok
+}
+
+func eachRtcpPacket(data []byte, visit func([]byte)) {
+	for len(data) >= 8 && data[0]>>6 == 2 {
+		n := (int(binary.BigEndian.Uint16(data[2:4])) + 1) * 4
+		if n < 8 || n > len(data) {
+			return
+		}
+		visit(data[:n])
+		data = data[n:]
+	}
 }

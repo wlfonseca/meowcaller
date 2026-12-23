@@ -47,8 +47,20 @@ type MlowDecoder struct {
 	redundancy         int32
 	droppedUnsupported uint32
 	malformed          uint32
+	stats              DecodeStats
 	log                zerolog.Logger
 }
+
+// DecodeStats counts what the decoder did with the frames it was given.
+type DecodeStats struct {
+	Inactive    int // coded inactive and played
+	Envelopes   int // multiframe packets
+	Concealed   int // malformed, played as silence
+	Unsupported int // outside the decoder's operating point
+}
+
+// Stats returns the running totals.
+func (d *MlowDecoder) Stats() DecodeStats { return d.stats }
 
 // NewMlowDecoder allocates a fresh decoder.
 func NewMlowDecoder(opts ...Option) *MlowDecoder {
@@ -108,6 +120,7 @@ func (d *MlowDecoder) decodeBare(payload []byte) []float32 {
 		d.conceal(payload, "multiframe envelope")
 		return make([]float32, opusFrameSamps)
 	}
+	d.stats.Envelopes++
 	out := make([]float32, 0, declared)
 	for _, f := range frames {
 		out = append(out, d.decodeFrame(f)...)
@@ -117,6 +130,7 @@ func (d *MlowDecoder) decodeBare(payload []byte) []float32 {
 
 func (d *MlowDecoder) conceal(frame []byte, what string) {
 	d.malformed++
+	d.stats.Concealed++
 	if d.malformed == 1 || d.malformed%100 == 0 {
 		d.log.Warn().Uint32("concealed", d.malformed).Uint8("toc_byte", frame[0]).
 			Int("frame_bytes", len(frame)).Str("what", what).Msg("concealing malformed MLow frame")
@@ -150,7 +164,12 @@ func (d *MlowDecoder) decodeFrame(frame []byte) []float32 {
 		d.log.Trace().Msg("decode frame: SID, emitting silence")
 		return make([]float32, outLen)
 	}
+	// Só o cabeçalho, sem corpo: silêncio do DTX.
+	if len(frame) == 1 {
+		return make([]float32, outLen)
+	}
 	if toc.SampleRate != 16000 || toc.FrameMs <= 10 {
+		d.stats.Unsupported++
 		d.droppedUnsupported++
 		if d.droppedUnsupported == 1 || d.droppedUnsupported%100 == 0 {
 			d.log.Warn().
@@ -162,6 +181,9 @@ func (d *MlowDecoder) decodeFrame(frame []byte) []float32 {
 				Msg("dropping unsupported active MLow frame")
 		}
 		return make([]float32, outLen)
+	}
+	if !toc.Active {
+		d.stats.Inactive++
 	}
 	return d.decodeCodedFrame(frame, outLen, (toc.FrameMs+10)/20, toc.Active)
 }

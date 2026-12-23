@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/rs/zerolog"
 )
@@ -73,4 +75,32 @@ func atoiOrZero(s string) int {
 		return 0
 	}
 	return n
+}
+
+// MediaTuning lists, as "section.key=value", the settings that rule loss recovery and
+// silence, for the log. It tolerates any shape and never affects the codec choice.
+func MediaTuning(raw []byte) []string {
+	var doc any
+	if json.Unmarshal(raw, &doc) != nil {
+		return nil
+	}
+	var out []string
+	var walk func(path string, v any)
+	walk = func(path string, v any) {
+		if m, ok := v.(map[string]any); ok {
+			for k, child := range m {
+				walk(strings.TrimPrefix(path+"."+k, "."), child)
+			}
+			return
+		}
+		for _, word := range []string{"nack", "hbh", "dtx", "cng", "fec", "neteq", "jb"} {
+			if strings.Contains(strings.ToLower(path), word) {
+				out = append(out, fmt.Sprintf("%s=%.80v", path, v))
+				return
+			}
+		}
+	}
+	walk("", doc)
+	slices.Sort(out)
+	return out[:min(len(out), 80)]
 }
