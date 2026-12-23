@@ -322,6 +322,26 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 	}
 	primary := getMediaRelayEndpoint(rd, inbound)
 	relayCh, allocate, err := e.connectAndAllocate(ctx, rd, primary, streamSsrcs, inbound)
+	e.mu.Lock()
+	direct := e.calls[callID] != nil && !e.calls[callID].group
+	e.mu.Unlock()
+	if inbound && direct {
+		// O WhatsApp Web só elege relay que conectou (wa_call_mark_relay_connected) e só
+		// desiste quando nenhum responde.
+		preferred := primary
+		for i := range rd.endpoints {
+			if err == nil || ctx.Err() != nil {
+				break
+			}
+			ep := &rd.endpoints[i]
+			if ep == preferred {
+				continue
+			}
+			log.Warn().Err(err).Str("relay_name", ep.relayName).Msg("relay did not open, trying the next one")
+			primary = ep
+			relayCh, allocate, err = e.connectAndAllocate(ctx, rd, ep, streamSsrcs, inbound)
+		}
+	}
 	if err != nil {
 		return err
 	}
@@ -357,9 +377,6 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 		})
 	}
 
-	e.mu.Lock()
-	direct := e.calls[callID] != nil && !e.calls[callID].group
-	e.mu.Unlock()
 	if inbound && direct {
 		rxCtx, stopRx := context.WithCancel(ctx)
 		defer stopRx()

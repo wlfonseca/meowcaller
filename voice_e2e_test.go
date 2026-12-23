@@ -360,9 +360,29 @@ func TestE2EJitterDoesNotCutSpeech(t *testing.T) {
 	}
 }
 
-// Servidor principal fora desde o começo: a ligação termina avisando os dois lados.
-// Diferença conhecida: o WhatsApp Web abre todos os relays de uma vez e segue nos que abrirem.
-func TestE2EUnreachablePrimaryEndsCleanly(t *testing.T) {
+// Servidor principal fora desde o começo: a ligação segue pelo próximo que abrir, nos dois sentidos.
+func TestE2EUnreachablePrimaryFallsBackToTheNextRelay(t *testing.T) {
+	a, b := newSimRelay(t), newSimRelay(t)
+	c := startSimCallWith(t, func(c *simCall) {
+		c.eng.c.mediaPacketConn = func(to *net.UDPAddr) (net.PacketConn, error) {
+			if to.Port == a.addr.Port {
+				return nil, net.ErrClosed
+			}
+			return net.ListenUDP("udp4", nil)
+		}
+	}, a, b)
+	c.wait("nossa voz pelo segundo servidor", 5*time.Second, func() bool { return len(b.packets(relay.RelayPacketRtp)) > 3 })
+	c.talk(b, 0, 0, 8)
+	c.wait("voz de quem ligou", 3*time.Second, func() bool { return c.sink.loud() >= 7 })
+	select {
+	case reason := <-c.ended:
+		t.Errorf("a ligação caiu: %s", reason)
+	default:
+	}
+}
+
+// Nenhum servidor abre: a ligação termina avisando os dois lados.
+func TestE2ENoRelayReachableEndsCleanly(t *testing.T) {
 	a, b := newSimRelay(t), newSimRelay(t)
 	c := startSimCallWith(t, func(c *simCall) { c.eng.c.mediaPacketConn = failingPacketConn }, a, b)
 	select {
