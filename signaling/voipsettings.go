@@ -2,6 +2,7 @@ package signaling
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -101,6 +102,14 @@ func MediaTuning(raw []byte) []string {
 		}
 	}
 	walk("", doc)
-	slices.Sort(out)
+	recovery := func(s string) int {
+		if strings.Contains(s, "nack") || strings.Contains(s, "hbh") {
+			return 0
+		}
+		return 1
+	}
+	slices.SortFunc(out, func(a, b string) int {
+		return cmp.Or(recovery(a)-recovery(b), strings.Compare(a, b))
+	})
 	return out[:min(len(out), 80)]
 }

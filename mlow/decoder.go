@@ -158,7 +158,7 @@ func (d *MlowDecoder) decodeFrame(frame []byte) []float32 {
 		d.log.Debug().Msg("decode frame: standard-Opus packet, not handled, emitting silence")
 		return make([]float32, outLen)
 	}
-	// Só o SID é silêncio. O quadro "inativo" traz som (fala baixa, ruído de fundo) e o
+	// O SID traz ruído de fundo que o original toca a cerca de -72 dB; aqui sai silêncio. O quadro "inativo" traz som (fala baixa, ruído de fundo) e o
 	// original o decodifica; calá-lo corta a voz e desajusta o quadro seguinte.
 	if toc.SID {
 		d.log.Trace().Msg("decode frame: SID, emitting silence")
