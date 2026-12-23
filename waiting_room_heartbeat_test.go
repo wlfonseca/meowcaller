@@ -37,7 +37,8 @@ func TestWaitingRoomHeartbeatEndsJoinAfterRepeatedFailures(t *testing.T) {
 	}
 	var mu sync.Mutex
 	var reason string
-	call.OnEnd(func(r string) { mu.Lock(); reason = r; mu.Unlock() })
+	ended := make(chan struct{})
+	call.OnEnd(func(r string) { mu.Lock(); reason = r; mu.Unlock(); close(ended) })
 
 	eng.startWaitingRoomHeartbeat("CID")
 	deadline := time.Now().Add(2 * time.Second)
@@ -50,6 +51,7 @@ func TestWaitingRoomHeartbeatEndsJoinAfterRepeatedFailures(t *testing.T) {
 	if got := sends.Load(); got != waitingRoomHeartbeatMaxFailures {
 		t.Fatalf("sent %d heartbeats before ending, want %d", got, waitingRoomHeartbeatMaxFailures)
 	}
+	<-ended // the phase changes before the listener runs
 	mu.Lock()
 	defer mu.Unlock()
 	if reason != "waiting_room_heartbeat_failed" {
