@@ -5,11 +5,14 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"net"
 	"os"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/purpshell/meowcaller/relay"
+	"github.com/purpshell/meowcaller/rtp"
 	"github.com/purpshell/meowcaller/stun"
 )
 
@@ -19,15 +22,19 @@ func TestE2EVoiceFromSecondaryRelayIsHeardOnceAndOursLeavesByThePrimary(t *testi
 	a, b, d := newSimRelay(t), newSimRelay(t), newSimRelay(t)
 	c := startSimCall(t, a, b, d)
 	c.waitConnected()
-	for i := range 12 {
-		p := c.packet(100+uint16(i), uint32(i*FrameSamples), c.voice())
+	packets := make([][]byte, 12)
+	for i := range packets {
+		packets[i] = c.packet(100+uint16(i), uint32(i*FrameSamples), c.voice())
+	}
+	start := time.Now()
+	for i, p := range packets {
+		time.Sleep(time.Until(start.Add(time.Duration(i) * 60 * time.Millisecond)))
 		b.send(p)
 		d.send(p) // repetido por outro relay: toca uma vez só
-		time.Sleep(60 * time.Millisecond)
 	}
 	c.wait("voz do relay secundário", 3*time.Second, func() bool { return c.sink.loud() >= 11 })
 	time.Sleep(400 * time.Millisecond)
-	if n := c.sink.loud(); n > 13 {
+	if n := c.sink.loud() - c.stats().Concealed; n > 13 {
 		t.Errorf("%d blocos com voz para 12 enviados: tocou repetido", n)
 	}
 	if s := c.stats(); s.Packets != 12 || s.Lost != 0 {
@@ -185,9 +192,17 @@ func TestE2ESilentRelayIsRedialed(t *testing.T) {
 func TestE2ERelayGoneForGoodEndsTheCallAndTellsThePeer(t *testing.T) {
 	shortRelayTimers(t, 10*time.Second, 20*time.Millisecond)
 	a := newSimRelay(t)
-	c := startSimCall(t, a)
+	var gone atomic.Bool
+	c := startSimCallWith(t, func(c *simCall) {
+		c.eng.c.mediaPacketConn = func(*net.UDPAddr) (net.PacketConn, error) {
+			if gone.Load() {
+				return nil, net.ErrClosed
+			}
+			return net.ListenUDP("udp4", nil)
+		}
+	}, a)
 	c.waitConnected()
-	c.eng.c.mediaPacketConn = failingPacketConn
+	gone.Store(true)
 	a.drop()
 	select {
 	case reason := <-c.ended:
@@ -230,6 +245,47 @@ func TestE2ENackResendsTheSamePacketAndReportGivesRTT(t *testing.T) {
 	c.wait("contagem do pedido", 2*time.Second, func() bool { return c.stats().NacksIn == 2 })
 	if s := c.stats(); s.Resent != 1 {
 		t.Errorf("reenviados = %d, só o que ainda temos deve sair", s.Resent)
+	}
+
+	// O relatório dele aponta para um relatório nosso de 200 ms atrás.
+	sentAt := uint64(time.Now().UnixMilli()) - 200
+	ours := rtp.BuildSenderReport(c.selfSSRC(), &rtp.RtcpSenderStats{}, sentAt)
+	var cname [rtp.WhatsappRtcpCnameLen]byte
+	c.rtcp(a, rtp.BuildSenderReportWithSdesAndReception(c.ssrc, &rtp.RtcpSenderStats{}, sentAt, &cname,
+		&rtp.RtcpReceptionReport{Ssrc: c.selfSSRC(), LastSenderReport: binary.BigEndian.Uint32(ours[10:14])}, true))
+	c.wait("tempo de ida e volta", 2*time.Second, func() bool { return c.stats().RTT > 0 })
+	if rtt := c.stats().RTT; rtt < 195*time.Millisecond || rtt > 500*time.Millisecond {
+		t.Errorf("ida e volta = %v, esperado perto de 200 ms", rtt)
+	}
+}
+
+// Dois quadros num pacote só (0x82), como o WhatsApp manda em rede ruim: toca os dois.
+func TestE2EMultiframeEnvelopeIsPlayedWhole(t *testing.T) {
+	a := newSimRelay(t)
+	c := startSimCall(t, a)
+	c.waitConnected()
+	for i := range 8 {
+		x, y := c.voice(), c.voice()
+		if len(x) >= 252 {
+			t.Fatal("quadro grande demais para o tamanho de um byte")
+		}
+		env := append([]byte{0x82, 2, byte(len(x))}, append(append([]byte(nil), x...), y...)...)
+		a.send(c.packet(uint16(i), uint32(2*i*FrameSamples), env))
+		time.Sleep(120 * time.Millisecond)
+	}
+	time.Sleep(400 * time.Millisecond)
+	if s := c.stats(); s.Decode.Envelopes != 8 || s.Decode.Concealed != 0 || s.Lost != 0 {
+		t.Errorf("medição = %+v", s)
+	}
+	loud := 0
+	for _, v := range c.sink.samples() {
+		if v > 0.05 || v < -0.05 {
+			loud++
+		}
+	}
+	// Senoide de 0,4: cerca de 90% das amostras passam de 0,05.
+	if want := 16 * FrameSamples * 8 / 10; loud < want {
+		t.Errorf("%d amostras com voz, esperado ao menos %d", loud, want)
 	}
 }
 

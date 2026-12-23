@@ -587,7 +587,7 @@ func (e *engine) placeCall(ctx context.Context, target string, opts CallOptions)
 		"call_key_hex": hex.EncodeToString(callKey[:]),
 	})
 
-	if err := cli.DangerousInternals().SendNode(ctx, offer); err != nil {
+	if err := e.transmitCallNode(ctx, offer); err != nil {
 		return nil, fmt.Errorf("send offer: %w", err)
 	}
 	e.c.log.Info().Str("call_id", callID).Bool("video", opts.Video).Msg("offer sent; media starts when the relay endpoint arrives")
@@ -760,7 +760,7 @@ func (e *engine) sendPreaccept(callID string, to, creator types.JID, video bool)
 		[]string{"16000"},
 		video,
 	)
-	if err := e.c.wa.DangerousInternals().SendNode(context.Background(), pre); err != nil {
+	if err := e.transmitCallNode(context.Background(), pre); err != nil {
 		return fmt.Errorf("send preaccept: %w", err)
 	}
 	e.c.log.Info().Str("call_id", callID).Msg("preaccepted (preparation; awaiting Answer/Reject)")
@@ -1003,7 +1003,7 @@ func (e *engine) onRelayLatency(ev *events.CallRelayLatency) {
 				AddressBytes: p.addr,
 			})
 			resp.Attrs["id"] = e.c.wa.GenerateMessageID()
-			if err := e.c.wa.DangerousInternals().SendNode(context.Background(), resp); err != nil {
+			if err := e.transmitCallNode(context.Background(), resp); err != nil {
 				e.c.log.Error().Err(err).Str("call_id", ev.CallID).Msg("send relaylatency failed")
 				return
 			}
@@ -1421,7 +1421,7 @@ func (e *engine) ackVideoStanza(callNode *waBinary.Node) {
 		e.c.log.Warn().Msg("video ack: missing id/from, not acking")
 		return
 	}
-	if err := e.c.wa.DangerousInternals().SendNode(context.Background(), ack); err != nil {
+	if err := e.transmitCallNode(context.Background(), ack); err != nil {
 		e.c.log.Warn().Err(err).Str("id", ack.AttrGetter().String("id")).Msg("send video ack failed")
 		return
 	}
